@@ -7,6 +7,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using MahApps.Metro.Controls;
 using SpellEditor.Sources.BLP;
@@ -50,6 +51,7 @@ namespace SpellEditor
         // Caches so hovering/re-rendering doesn't re-query the spell DB for the same ID repeatedly
         private readonly Dictionary<int, string> _spellNameCache = new Dictionary<int, string>();
         private readonly Dictionary<int, ImageSource> _spellIconCache = new Dictionary<int, ImageSource>();
+        private readonly Dictionary<string, ImageSource> _backgroundCache = new Dictionary<string, ImageSource>();
 
         public TalentTreeEditorWindow(IDatabaseAdapter adapter)
         {
@@ -254,6 +256,28 @@ namespace SpellEditor
 
             TreeCanvas.Width = Math.Max(900, (gridMaxCol + 2) * CellWidth);
             TreeCanvas.Height = Math.Max(900, (gridMaxRow + 2) * CellHeight);
+
+            // Background art, cropped exactly the way TalentsClient.lua's ApplyCroppedBackground
+            // crops it for the in-game spec card (source path + crop fractions both come from
+            // aaa_custom_spell_tab, same as the client reads them).
+            if (_selectedSpec != null)
+            {
+                var background = GetCroppedBackgroundImage(_selectedSpec);
+                if (background != null)
+                {
+                    var bgImage = new Image
+                    {
+                        Source = background,
+                        Width = TreeCanvas.Width,
+                        Height = TreeCanvas.Height,
+                        Stretch = Stretch.UniformToFill,
+                        Opacity = 0.45
+                    };
+                    Canvas.SetLeft(bgImage, 0);
+                    Canvas.SetTop(bgImage, 0);
+                    TreeCanvas.Children.Add(bgImage);
+                }
+            }
 
             // Draw arrows first so talent boxes sit on top of them. Each Arrow1-9 string on a
             // slot encodes a direction + distance to another slot using N/S/E/W letters - each
@@ -593,9 +617,171 @@ namespace SpellEditor
             AddField(SpecEditorPanel, "BackgroundContentBottom", () => s.BackgroundContentBottom.ToString(CultureInfo.InvariantCulture), v => s.BackgroundContentBottom = ParseFloat(v, s.BackgroundContentBottom));
             AddField(SpecEditorPanel, "BackgroundVisibleWidth", () => s.BackgroundVisibleWidth.ToString(CultureInfo.InvariantCulture), v => s.BackgroundVisibleWidth = ParseFloat(v, s.BackgroundVisibleWidth));
 
-            var saveButton = new Button { Content = "Save Specialization", Margin = new Thickness(0, 8, 0, 0) };
+            var saveButton = new Button { Content = "Save Specialization", Margin = new Thickness(0, 8, 0, 4) };
             saveButton.Click += (s2, e2) => SaveSpec(s);
             SpecEditorPanel.Children.Add(saveButton);
+
+            var previewButton = new Button { Content = "Preview Card (In-Game Look)" };
+            previewButton.Click += (s2, e2) => ShowSpecCardPreview(s);
+            SpecEditorPanel.Children.Add(previewButton);
+        }
+
+        /// <summary>Renders a mockup of the specialization card the way it looks in-game
+        /// (TalentsClient.lua's createSpecCard): cropped background art, icon, name, roles,
+        /// stat, description, up to 3 sample-ability icons, and a static "Activate" button.
+        /// This is a preview, not a pixel-perfect clone of the client's exact fonts/spacing.</summary>
+        private void ShowSpecCardPreview(SpecRow spec)
+        {
+            const double cardWidth = 300;
+            const double cardHeight = 620;
+
+            var cardCanvas = new Canvas { Width = cardWidth, Height = cardHeight, ClipToBounds = true };
+
+            var background = GetCroppedBackgroundImage(spec);
+            if (background != null)
+            {
+                cardCanvas.Children.Add(new Image
+                {
+                    Source = background,
+                    Width = cardWidth,
+                    Height = cardHeight,
+                    Stretch = Stretch.Fill
+                });
+            }
+            else
+            {
+                cardCanvas.Children.Add(new Border { Width = cardWidth, Height = cardHeight, Background = Brushes.DarkSlateGray });
+                cardCanvas.Children.Add(new TextBlock
+                {
+                    Text = "(background art not found:\n" + spec.Background + ")",
+                    Foreground = Brushes.OrangeRed,
+                    TextWrapping = TextWrapping.Wrap,
+                    TextAlignment = TextAlignment.Center,
+                    Width = cardWidth - 20,
+                    Margin = new Thickness(10, 260, 10, 0)
+                });
+            }
+
+            // Dark shade for legibility, same purpose as the client's overlay
+            cardCanvas.Children.Add(new Border
+            {
+                Width = cardWidth,
+                Height = cardHeight,
+                Background = new SolidColorBrush(Color.FromArgb(110, 0, 0, 0))
+            });
+
+            var icon = GetIconByName(spec.Icon);
+            if (icon != null)
+            {
+                var iconImg = new Image { Source = icon, Width = 64, Height = 64 };
+                Canvas.SetLeft(iconImg, cardWidth / 2 - 32);
+                Canvas.SetTop(iconImg, 20);
+                cardCanvas.Children.Add(iconImg);
+            }
+
+            var nameText = new TextBlock
+            {
+                Text = spec.Name,
+                FontSize = 22,
+                FontWeight = FontWeights.Bold,
+                Foreground = Brushes.White,
+                Width = cardWidth,
+                TextAlignment = TextAlignment.Center
+            };
+            Canvas.SetTop(nameText, 95);
+            cardCanvas.Children.Add(nameText);
+
+            double roleX = cardWidth / 2 - 28;
+            const double roleY = 138;
+            foreach (var role in new[] { spec.Role1, spec.Role2 })
+            {
+                var roleIcon = GetRoleIcon(role);
+                if (roleIcon != null)
+                {
+                    var roleImg = new Image { Source = roleIcon, Width = 26, Height = 26 };
+                    Canvas.SetLeft(roleImg, roleX);
+                    Canvas.SetTop(roleImg, roleY);
+                    cardCanvas.Children.Add(roleImg);
+                    roleX += 32;
+                }
+            }
+
+            var statText = new TextBlock
+            {
+                Text = string.IsNullOrEmpty(spec.Stat) ? "" : "Stat: " + spec.Stat,
+                FontSize = 14,
+                Foreground = Brushes.White,
+                Width = cardWidth,
+                TextAlignment = TextAlignment.Center
+            };
+            Canvas.SetTop(statText, 172);
+            cardCanvas.Children.Add(statText);
+
+            var descText = new TextBlock
+            {
+                Text = spec.Description,
+                FontSize = 13,
+                Foreground = Brushes.White,
+                Width = cardWidth - 30,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center
+            };
+            Canvas.SetLeft(descText, 15);
+            Canvas.SetTop(descText, 200);
+            cardCanvas.Children.Add(descText);
+
+            var sampleSpellIds = new[] { spec.Spell1, spec.Spell2, spec.Spell3 }.Where(id => id > 0).ToList();
+            var totalWidth = sampleSpellIds.Count * 48;
+            var startX = cardWidth / 2 - totalWidth / 2.0;
+            for (int i = 0; i < sampleSpellIds.Count; i++)
+            {
+                var spellIcon = GetSpellIcon(sampleSpellIds[i]);
+                if (spellIcon != null)
+                {
+                    var spellImg = new Image { Source = spellIcon, Width = 40, Height = 40 };
+                    Canvas.SetLeft(spellImg, startX + i * 48);
+                    Canvas.SetTop(spellImg, cardHeight - 95);
+                    cardCanvas.Children.Add(spellImg);
+                }
+            }
+
+            var activateButton = new Border
+            {
+                Width = 150,
+                Height = 32,
+                Background = new SolidColorBrush(Color.FromRgb(0x8B, 0x1A, 0x1A)),
+                CornerRadius = new CornerRadius(4),
+                Child = new TextBlock
+                {
+                    Text = "Activate",
+                    Foreground = Brushes.Gold,
+                    FontWeight = FontWeights.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            Canvas.SetLeft(activateButton, cardWidth / 2 - 75);
+            Canvas.SetTop(activateButton, cardHeight - 40);
+            cardCanvas.Children.Add(activateButton);
+
+            var previewWindow = new Window
+            {
+                Title = "Specialization Card Preview - " + spec.Name,
+                Width = cardWidth + 40,
+                Height = cardHeight + 70,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = this,
+                ResizeMode = ResizeMode.NoResize,
+                Background = Brushes.Black,
+                Content = new Border
+                {
+                    Child = cardCanvas,
+                    BorderBrush = Brushes.Gray,
+                    BorderThickness = new Thickness(2),
+                    Margin = new Thickness(10)
+                }
+            };
+            previewWindow.Show();
         }
 
         private void SaveSpec(SpecRow s)
@@ -833,6 +1019,97 @@ namespace SpellEditor
         {
             if (_selectedSpec != null) SaveSpec(_selectedSpec);
             if (_selectedTalent != null) SaveTalent(_selectedTalent);
+        }
+
+        #endregion
+
+        #region Background art + non-spell icon lookups (talents DB paths, loaded like the client loads them)
+
+        /// <summary>Loads a spec's background art and crops it exactly the way
+        /// TalentsClient.lua's ApplyCroppedBackground does client-side: keep only the
+        /// right-hand BackgroundVisibleWidth slice of the real (BackgroundContentRight x
+        /// BackgroundContentBottom) art, ignoring any transparent padding beyond that.
+        /// Source path and crop fractions both come from aaa_custom_spell_tab, same as the
+        /// client reads them - this isn't a separate/guessed path.</summary>
+        private ImageSource GetCroppedBackgroundImage(SpecRow spec)
+        {
+            if (spec == null || string.IsNullOrWhiteSpace(spec.Background)) return null;
+
+            var cacheKey = $"{spec.Background}|{spec.BackgroundContentRight}|{spec.BackgroundContentBottom}|{spec.BackgroundVisibleWidth}";
+            if (_backgroundCache.TryGetValue(cacheKey, out var cached)) return cached;
+
+            ImageSource result = null;
+            try
+            {
+                var fullImage = BlpManager.GetInstance().GetImageSourceFromBlpPath(spec.Background + ".blp") as BitmapSource;
+                if (fullImage != null && fullImage.PixelWidth > 0 && fullImage.PixelHeight > 0)
+                {
+                    var right = spec.BackgroundContentRight;
+                    var left = Math.Max(0, spec.BackgroundContentRight - spec.BackgroundVisibleWidth);
+                    var bottom = spec.BackgroundContentBottom;
+
+                    var pxLeft = (int)(left * fullImage.PixelWidth);
+                    var pxWidth = Math.Max(1, (int)((right - left) * fullImage.PixelWidth));
+                    var pxHeight = Math.Max(1, (int)(bottom * fullImage.PixelHeight));
+
+                    // Clamp so a slightly-off crop fraction can't produce an out-of-bounds rect
+                    pxLeft = Math.Min(pxLeft, fullImage.PixelWidth - 1);
+                    pxWidth = Math.Min(pxWidth, fullImage.PixelWidth - pxLeft);
+                    pxHeight = Math.Min(pxHeight, fullImage.PixelHeight);
+
+                    if (pxWidth > 0 && pxHeight > 0)
+                    {
+                        var cropped = new CroppedBitmap(fullImage, new Int32Rect(pxLeft, 0, pxWidth, pxHeight));
+                        cropped.Freeze();
+                        result = cropped;
+                    }
+                }
+            }
+            catch
+            {
+                // leave result null - the background texture path may not resolve on this machine
+            }
+
+            _backgroundCache[cacheKey] = result;
+            return result;
+        }
+
+        /// <summary>Loads an icon by its raw name (e.g. spec.Icon = "Spell_Holy_MagicalSentry"),
+        /// the same way the client does via "Interface/Icons/" + tab.icon - no spell ID/DB lookup
+        /// involved, since spec-card icons are stored as icon names, not spell IDs.</summary>
+        private static ImageSource GetIconByName(string iconName)
+        {
+            if (string.IsNullOrWhiteSpace(iconName)) return null;
+            try
+            {
+                return BlpManager.GetInstance().GetImageSourceFromBlpPath("Interface\\Icons\\" + iconName + ".blp");
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Role icon paths hardcoded to match the exact same constants
+        /// TalentsClient.lua's card builder uses for Role1/Role2 (1=DPS, 2=Tank, 3=Healer).</summary>
+        private static ImageSource GetRoleIcon(int role)
+        {
+            string path;
+            switch (role)
+            {
+                case 1: path = "Interface/talentual_UI/DPS"; break;
+                case 2: path = "Interface/talentual_UI/Tank"; break;
+                case 3: path = "Interface/talentual_UI/Healer"; break;
+                default: return null;
+            }
+            try
+            {
+                return BlpManager.GetInstance().GetImageSourceFromBlpPath(path + ".blp");
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         #endregion
