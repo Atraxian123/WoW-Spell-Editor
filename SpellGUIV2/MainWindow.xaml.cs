@@ -2372,16 +2372,24 @@ namespace SpellEditor
         }
 
         #region DynamicMiscValues
+        // Effect fields that the current effect/aura doesn't normally use are shown dimmed ("greyed")
+        // but stay enabled so they can still be edited (needed for custom effects).
+        private static void SetEffectFieldState(Control control, bool usedByEffect)
+        {
+            control.IsEnabled = true;
+            control.Opacity = usedByEffect ? 1.0 : 0.5;
+        }
+
         // refreshes the UI to load the right miscvalue ui control, but doesn't load its value
         private void SetupMiscValueControl(int effectIndex /* 1 to 3 */, int spellEffectType, int auraType, int miscValue = 0)
         {
             // setup UI controls, disable everything by default
-            effectMultipleValueBoxes[effectIndex - 1].IsEnabled = false;
-            effectAuraNameBoxes[effectIndex - 1].IsEnabled = false;
-            effectChainTargetBoxes[effectIndex - 1].IsEnabled = false;
-            effectItemTypeBoxes[effectIndex - 1].IsEnabled = false;
-            effectTriggerSpellBoxes[effectIndex - 1].IsEnabled = false;
-            effectAmplitudeBoxes[effectIndex - 1].IsEnabled = false;
+            SetEffectFieldState(effectMultipleValueBoxes[effectIndex - 1], false);
+            SetEffectFieldState(effectAuraNameBoxes[effectIndex - 1], false);
+            SetEffectFieldState(effectChainTargetBoxes[effectIndex - 1], false);
+            SetEffectFieldState(effectItemTypeBoxes[effectIndex - 1], false);
+            SetEffectFieldState(effectTriggerSpellBoxes[effectIndex - 1], false);
+            SetEffectFieldState(effectAmplitudeBoxes[effectIndex - 1], false);
 
             ContentControl DynamicContentA = miscValueDynamicContentsA[effectIndex - 1];
             ContentControl DynamicContentB = miscValueDynamicContentsB[effectIndex - 1];
@@ -2410,8 +2418,11 @@ namespace SpellEditor
             // reset ui control
             DynamicContentA.Content = null;
             DynamicContentB.Content = null;
-            DynamicContentA.IsEnabled = false;
-            DynamicContentB.IsEnabled = false;
+            SetEffectFieldState(DynamicContentA, false);
+            // field B does not exist before TBC, keep it truly disabled there
+            SetEffectFieldState(DynamicContentB, false);
+            if (!WoWVersionManager.IsTbcOrGreaterSelected)
+                DynamicContentB.IsEnabled = false;
             currMiscValueAData = ControlType.TextBox;
             currMiscValueBData = ControlType.TextBox;
             currLabelA.Content = SafeTryFindResource("labMiscValueA");
@@ -2423,16 +2434,16 @@ namespace SpellEditor
             if (!Config.DynamicMiscValueFields || !WoWVersionManager.IsWotlkOrGreaterSelected)
             {
                 // just enable every fields
-                effectMultipleValueBoxes[effectIndex - 1].IsEnabled = true;
-                effectAuraNameBoxes[effectIndex - 1].IsEnabled = true;
-                effectChainTargetBoxes[effectIndex - 1].IsEnabled = true;
-                effectItemTypeBoxes[effectIndex - 1].IsEnabled = true;
-                effectTriggerSpellBoxes[effectIndex - 1].IsEnabled = true;
-                effectAmplitudeBoxes[effectIndex - 1].IsEnabled = true;
+                SetEffectFieldState(effectMultipleValueBoxes[effectIndex - 1], true);
+                SetEffectFieldState(effectAuraNameBoxes[effectIndex - 1], true);
+                SetEffectFieldState(effectChainTargetBoxes[effectIndex - 1], true);
+                SetEffectFieldState(effectItemTypeBoxes[effectIndex - 1], true);
+                SetEffectFieldState(effectTriggerSpellBoxes[effectIndex - 1], true);
+                SetEffectFieldState(effectAmplitudeBoxes[effectIndex - 1], true);
 
-                DynamicContentA.IsEnabled = true;
+                SetEffectFieldState(DynamicContentA, true);
                 if (WoWVersionManager.IsTbcOrGreaterSelected)
-                    DynamicContentB.IsEnabled = true;
+                    SetEffectFieldState(DynamicContentB, true);
 
                 DynamicContentA.Content = new ThreadSafeTextBox { TextWrapping = TextWrapping.Wrap };
                 DynamicContentB.Content = new ThreadSafeTextBox { TextWrapping = TextWrapping.Wrap };
@@ -2477,21 +2488,21 @@ namespace SpellEditor
             // enable fields based on spell effect
             if (spellEffectData.usesAura)
             {   // enable everything for auras for now, gotta analyse in the future how auras use those fields.
-                effectMultipleValueBoxes[effectIndex - 1].IsEnabled = true;
-                effectAuraNameBoxes[effectIndex - 1].IsEnabled = true;
-                effectChainTargetBoxes[effectIndex - 1].IsEnabled = true;
-                effectItemTypeBoxes[effectIndex - 1].IsEnabled = true;
-                effectTriggerSpellBoxes[effectIndex - 1].IsEnabled = true;
-                effectAmplitudeBoxes[effectIndex - 1].IsEnabled = true;
+                SetEffectFieldState(effectMultipleValueBoxes[effectIndex - 1], true);
+                SetEffectFieldState(effectAuraNameBoxes[effectIndex - 1], true);
+                SetEffectFieldState(effectChainTargetBoxes[effectIndex - 1], true);
+                SetEffectFieldState(effectItemTypeBoxes[effectIndex - 1], true);
+                SetEffectFieldState(effectTriggerSpellBoxes[effectIndex - 1], true);
+                SetEffectFieldState(effectAmplitudeBoxes[effectIndex - 1], true);
             }
             else
             {
-                effectMultipleValueBoxes[effectIndex - 1].IsEnabled = spellEffectData.usesMultipleValue;
-                effectAuraNameBoxes[effectIndex - 1].IsEnabled = spellEffectData.usesAura;
-                effectChainTargetBoxes[effectIndex - 1].IsEnabled = spellEffectData.UsesChainTarget;
-                effectItemTypeBoxes[effectIndex - 1].IsEnabled = spellEffectData.UsesItemType;
-                effectTriggerSpellBoxes[effectIndex - 1].IsEnabled = spellEffectData.UsesSpell;
-                effectAmplitudeBoxes[effectIndex - 1].IsEnabled = spellEffectData.UsesAmplitude;
+                SetEffectFieldState(effectMultipleValueBoxes[effectIndex - 1], spellEffectData.usesMultipleValue);
+                SetEffectFieldState(effectAuraNameBoxes[effectIndex - 1], spellEffectData.usesAura);
+                SetEffectFieldState(effectChainTargetBoxes[effectIndex - 1], spellEffectData.UsesChainTarget);
+                SetEffectFieldState(effectItemTypeBoxes[effectIndex - 1], spellEffectData.UsesItemType);
+                SetEffectFieldState(effectTriggerSpellBoxes[effectIndex - 1], spellEffectData.UsesSpell);
+                SetEffectFieldState(effectAmplitudeBoxes[effectIndex - 1], spellEffectData.UsesAmplitude);
             }
 
             // dev helpers to find possible used fields, ignore auras for now
@@ -2564,7 +2575,7 @@ namespace SpellEditor
                     currLabelB.Content = misc_value_type_name;
 
 
-                currContentControl.IsEnabled = true;
+                SetEffectFieldState(currContentControl, true);
 
                 if (!MiscValueConstants.MiscValueTypesData.ContainsKey(currMiscValue))
                 {
