@@ -157,6 +157,17 @@ namespace SpellEditor
             foreach (DataRow row in table.Rows)
                 _specs.Add(SpecRow.FromDataRow(row));
 
+            var affinities = _talentsAdapter.Query(
+                $"SELECT * FROM `aa_affinity` WHERE Class = '{Esc(SelectedClass)}' ORDER BY SortOrder, ID;");
+            foreach (DataRow row in affinities.Rows)
+                _specs.Add(new SpecRow
+                {
+                    IsAffinity = true, Id = Convert.ToInt32(row["ID"]), Name = row["Name"].ToString(),
+                    AffinitySpell = Convert.ToInt32(row["AffinitySpell"]), Icon = row["Icon"].ToString(),
+                    Background = row["Background"].ToString(), Description = row["Description"].ToString(),
+                    MinimumLevel = Convert.ToInt32(row["MinimumLevel"]), SortOrder = Convert.ToInt32(row["SortOrder"])
+                });
+
             SpecListBox.ItemsSource = null;
             SpecListBox.ItemsSource = _specs;
 
@@ -199,7 +210,7 @@ namespace SpellEditor
                 // "Specialization" here is the per-class spec number (1, 2, 3...), the same
                 // convention aaa_custom_spell_tab.Id uses - the two aren't foreign-keyed to
                 // each other, just kept in sync by convention.
-                var table = _talentsAdapter.Query(
+                var table = _talentsAdapter.Query(_selectedSpec.IsAffinity ? AffinityTreeQuery() :
                     "SELECT SlotID, IDSpec, IDTalent, Class, Specialization, " +
                     "SpellRank1, SpellRank2, SpellRank3, SpellRank4, SpellRank5, Talent_Type, " +
                     "Specialization_Type, `row`, `column`, " +
@@ -249,7 +260,8 @@ namespace SpellEditor
             // Even with zero talents yet (a brand new spec), still show a base grid of empty,
             // clickable tiles so a talent tree can be started from scratch.
             var maxRow = _talents.Count == 0 ? 5 : Math.Max(5, _talents.Max(t => t.Row));
-            var maxCol = _talents.Count == 0 ? 3 : Math.Max(3, _talents.Max(t => t.Column));
+            var minCol = _selectedSpec?.IsAffinity == true ? 12 : 3; // affinity trees live in columns 10-14
+            var maxCol = _talents.Count == 0 ? minCol : Math.Max(minCol, _talents.Max(t => t.Column));
             // A little extra room beyond the current content so there's always somewhere to grow into
             var gridMaxRow = maxRow + 2;
             var gridMaxCol = maxCol + 2;
@@ -537,23 +549,7 @@ namespace SpellEditor
 
             try
             {
-                var idSpec = FindOrCreateSpecializationId();
-
-                _talentsAdapter.Execute(
-                    "INSERT INTO `aa_talents` (SpellRank1, SpellRank2, SpellRank3, SpellRank4, SpellRank5, Talent_Type, Comment, Class) " +
-                    $"VALUES (0, 0, 0, 0, 0, 'rank', 'New Talent', '{_talentsAdapter.EscapeString(SelectedClass)}');");
-                var idTalent = Convert.ToInt32(_talentsAdapter.QuerySingleValue("SELECT LAST_INSERT_ID();"));
-
-                var reqSpellCols = string.Join(", ", Enumerable.Range(1, 9).Select(i => $"Requiredspell{i}"));
-                var reqSpellVals = string.Join(", ", Enumerable.Repeat("0", 9));
-                var arrowCols = string.Join(", ", Enumerable.Range(1, 9).Select(i => $"Arrow{i}"));
-                var arrowVals = string.Join(", ", Enumerable.Repeat("'0'", 9));
-
-                _talentsAdapter.Execute(
-                    "INSERT INTO `aa_talent_slot` " +
-                    $"(IDSpec, IDTalent, Comment, Specialization_Type, `row`, `column`, {reqSpellCols}, {arrowCols}, " +
-                    "MinumumRequiredTalents, MinimumRequiredLevel, MinimumSpecificRequired) VALUES (" +
-                    $"{idSpec}, {idTalent}, 'New Talent', 'class', {_pendingNewRow}, {_pendingNewColumn}, {reqSpellVals}, {arrowVals}, 0, 10, 0);");
+                InsertTalent(_pendingNewRow.Value, _pendingNewColumn.Value);
 
                 _pendingNewRow = null;
                 _pendingNewColumn = null;
@@ -598,7 +594,12 @@ namespace SpellEditor
             }
 
             var s = _selectedSpec;
-            AddField(SpecEditorPanel, "Id", () => s.Id.ToString(), v => s.Id = ParseInt(v, s.Id));
+            if (s.IsAffinity)
+            {
+                RenderAffinityEditor(s);
+                return;
+            }
+            SpecEditorPanel.Children.Add(new TextBlock { Text = $"Id: {s.Id}", Foreground = Brushes.Silver });
             AddField(SpecEditorPanel, "Name", () => s.Name, v => s.Name = v);
             AddField(SpecEditorPanel, "Icon", () => s.Icon, v => s.Icon = v);
             AddField(SpecEditorPanel, "Background", () => s.Background, v => s.Background = v);
@@ -786,6 +787,7 @@ namespace SpellEditor
 
         private void SaveSpec(SpecRow s)
         {
+            if (s.IsAffinity) { SaveAffinity(s); return; }
             try
             {
                 var sql =
@@ -818,13 +820,18 @@ namespace SpellEditor
 
             try
             {
-                var nextId = (_specs.Count == 0) ? 1 : _specs.Max(x => x.Id) + 1;
+                var nextId = _specs.Where(x => !x.IsAffinity).Select(x => x.Id).DefaultIfEmpty(0).Max() + 1;
+                if (nextId > 10) throw new Exception("The client supports at most 10 specializations per class.");
                 _talentsAdapter.Execute(
                     $"INSERT INTO `aaa_custom_spell_tab` " +
                     "(Class, Id, Name, TP, MaxActiveSpells, Icon, Background, SpecSpell, Description, " +
                     "Spell1, Spell2, Spell3, Spell4, Spell5, Spell6, Role1, Role2, Stat) VALUES (" +
                     $"'{_talentsAdapter.EscapeString(SelectedClass)}', {nextId}, 'New Spec', 0, 1, '', '', 0, ''," +
                     " 0, 0, 0, 0, 0, 0, 0, 0, '');");
+                // talent trees (and affinity trees) need this row
+                _talentsAdapter.Execute(
+                    "INSERT IGNORE INTO `aa_specialization` (Class, Specialization, Comment) VALUES " +
+                    $"('{Esc(SelectedClass)}', {nextId}, 'New Spec');");
                 LoadSpecs();
             }
             catch (Exception ex)
@@ -836,20 +843,29 @@ namespace SpellEditor
         private void DeleteSpecButton_Click(object sender, RoutedEventArgs e)
         {
             if (_selectedSpec == null) return;
-            if (MessageBox.Show(this, $"Delete specialization '{_selectedSpec.Name}' and ALL its talents? This cannot be undone.",
+            if (!_selectedSpec.IsAffinity && _specs.Any(x => !x.IsAffinity && x.Id > _selectedSpec.Id))
+            {
+                ShowError("Cannot delete", new Exception("Specialization ids must have no gaps: delete the highest one first."));
+                return;
+            }
+            if (MessageBox.Show(this, $"Delete '{_selectedSpec.Name}' and its talent tree? This cannot be undone.",
                     "Confirm delete", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
                 return;
 
             try
             {
-                // aa_vista_talent_slots is a joined view - can't DELETE from it directly.
-                // Delete the underlying aa_talent_slot / aa_talents rows first (using the IDs
-                // read via the view), then the aa_specialization row, then the card metadata row.
                 foreach (var t in _talents.ToList())
+                    DeleteSlot(t);
+                if (_selectedSpec.IsAffinity)
                 {
-                    _talentsAdapter.Execute($"DELETE FROM `aa_talent_slot` WHERE ID = {t.SlotID};");
-                    _talentsAdapter.Execute($"DELETE FROM `aa_talents` WHERE ID = {t.IDTalent};");
+                    _talentsAdapter.Execute($"DELETE FROM `aa_affinity` WHERE ID = {_selectedSpec.Id};");
+                    LoadSpecs();
+                    return;
                 }
+                _talentsAdapter.Execute(
+                    "DELETE o FROM `aa_affinity_slot_override` o JOIN `aa_affinity_talent_slot` s ON s.ID = o.IDSlot " +
+                    "JOIN `aa_affinity` a ON a.ID = s.IDAffinity " +
+                    $"WHERE a.Class = '{Esc(SelectedClass)}' AND o.Specialization = {_selectedSpec.Id};");
                 _talentsAdapter.Execute(
                     $"DELETE FROM `aa_specialization` WHERE Class = '{_talentsAdapter.EscapeString(SelectedClass)}' " +
                     $"AND Specialization = {_selectedSpec.Id};");
@@ -901,13 +917,14 @@ namespace SpellEditor
             AddField(TalentEditorPanel, "SpellRank4", () => t.SpellRank4.ToString(), v => t.SpellRank4 = ParseInt(v, t.SpellRank4));
             AddField(TalentEditorPanel, "SpellRank5", () => t.SpellRank5.ToString(), v => t.SpellRank5 = ParseInt(v, t.SpellRank5));
             AddField(TalentEditorPanel, "Talent_Type (rank/choice/passive/...)", () => t.TalentType, v => t.TalentType = v);
-            AddField(TalentEditorPanel, "Specialization_Type", () => t.SpecializationType, v => t.SpecializationType = v);
+            if (!_selectedSpec.IsAffinity)
+                AddField(TalentEditorPanel, "Specialization_Type (class / spec / BS)", () => t.SpecializationType, v => t.SpecializationType = v);
             AddField(TalentEditorPanel, "Row", () => t.Row.ToString(), v => t.Row = ParseInt(v, t.Row));
             AddField(TalentEditorPanel, "Column", () => t.Column.ToString(), v => t.Column = ParseInt(v, t.Column));
             for (int i = 0; i < 9; i++)
             {
                 var idx = i;
-                AddField(TalentEditorPanel, $"Requiredspell{idx + 1}", () => t.RequiredSpell[idx].ToString(), v => t.RequiredSpell[idx] = ParseInt(v, t.RequiredSpell[idx]));
+                AddField(TalentEditorPanel, $"Requiredspell{idx + 1} (a Talent ID, not a spell)", () => t.RequiredSpell[idx].ToString(), v => t.RequiredSpell[idx] = ParseInt(v, t.RequiredSpell[idx]));
             }
             for (int i = 0; i < 9; i++)
             {
@@ -917,16 +934,22 @@ namespace SpellEditor
             AddField(TalentEditorPanel, "MinumumRequiredTalents", () => t.MinReqTal.ToString(), v => t.MinReqTal = ParseInt(v, t.MinReqTal));
             AddField(TalentEditorPanel, "MinimumRequiredLevel", () => t.MinReqLvl.ToString(), v => t.MinReqLvl = ParseInt(v, t.MinReqLvl));
             AddField(TalentEditorPanel, "MinimumSpecificRequired", () => t.MinReqSpe.ToString(), v => t.MinReqSpe = ParseInt(v, t.MinReqSpe));
+            var overrides = _selectedSpec.IsAffinity ? AddOverrideFields(t) : null;
 
             var saveButton = new Button { Content = "Save Talent", Margin = new Thickness(0, 8, 0, 0) };
-            saveButton.Click += (s2, e2) => SaveTalent(t);
+            saveButton.Click += (s2, e2) => SaveTalent(t, overrides);
             TalentEditorPanel.Children.Add(saveButton);
         }
 
-        private void SaveTalent(TalentSlotRow t)
+        private void SaveTalent(TalentSlotRow t, Dictionary<int, string> overrides = null)
         {
             try
             {
+                var badArrow = t.Arrow.FirstOrDefault(x => !ValidArrows.Contains(x));
+                if (badArrow != null) throw new Exception($"'{badArrow}' is not an arrow the client can draw.");
+                if (t.RequiredSpell.Any(x => x > 0) && t.MinReqSpe == 0)
+                    throw new Exception("Set MinimumSpecificRequired to at least 1, or the prerequisites are ignored.");
+
                 // aa_talents: the spell-rank data
                 _talentsAdapter.Execute(
                     $"UPDATE `aa_talents` SET " +
@@ -940,7 +963,6 @@ namespace SpellEditor
                 var setClauses = new List<string>
                 {
                     $"Comment = '{_talentsAdapter.EscapeString(t.SlotComment)}'",
-                    $"Specialization_Type = '{_talentsAdapter.EscapeString(t.SpecializationType)}'",
                     $"`row` = {t.Row}", $"`column` = {t.Column}",
                     $"MinumumRequiredTalents = {t.MinReqTal}",
                     $"MinimumRequiredLevel = {t.MinReqLvl}",
@@ -951,8 +973,11 @@ namespace SpellEditor
                 for (int i = 0; i < 9; i++)
                     setClauses.Add($"Arrow{i + 1} = '{_talentsAdapter.EscapeString(t.Arrow[i])}'");
 
+                if (!_selectedSpec.IsAffinity)
+                    setClauses.Add($"Specialization_Type = '{Esc(t.SpecializationType)}'");
                 _talentsAdapter.Execute(
-                    $"UPDATE `aa_talent_slot` SET {string.Join(", ", setClauses)} WHERE ID = {t.SlotID};");
+                    $"UPDATE `{SlotTable}` SET {string.Join(", ", setClauses)} WHERE ID = {t.SlotID};");
+                if (overrides != null) SaveOverrides(t, overrides);
 
                 LoadTalentsForSpec();
             }
@@ -968,24 +993,7 @@ namespace SpellEditor
 
             try
             {
-                var idSpec = FindOrCreateSpecializationId();
-                var nextRow = _talents.Count == 0 ? 0 : _talents.Max(x => x.Row) + 1;
-
-                _talentsAdapter.Execute(
-                    $"INSERT INTO `aa_talents` (SpellRank1, SpellRank2, SpellRank3, SpellRank4, SpellRank5, Talent_Type, Comment, Class) " +
-                    $"VALUES (0, 0, 0, 0, 0, 'rank', 'New Talent', '{_talentsAdapter.EscapeString(SelectedClass)}');");
-                var idTalent = Convert.ToInt32(_talentsAdapter.QuerySingleValue("SELECT LAST_INSERT_ID();"));
-
-                var reqSpellCols = string.Join(", ", Enumerable.Range(1, 9).Select(i => $"Requiredspell{i}"));
-                var reqSpellVals = string.Join(", ", Enumerable.Repeat("0", 9));
-                var arrowCols = string.Join(", ", Enumerable.Range(1, 9).Select(i => $"Arrow{i}"));
-                var arrowVals = string.Join(", ", Enumerable.Repeat("'0'", 9));
-
-                _talentsAdapter.Execute(
-                    $"INSERT INTO `aa_talent_slot` " +
-                    $"(IDSpec, IDTalent, Comment, Specialization_Type, `row`, `column`, {reqSpellCols}, {arrowCols}, " +
-                    "MinumumRequiredTalents, MinimumRequiredLevel, MinimumSpecificRequired) VALUES (" +
-                    $"{idSpec}, {idTalent}, 'New Talent', 'class', {nextRow}, 0, {reqSpellVals}, {arrowVals}, 0, 10, 0);");
+                InsertTalent(_talents.Count == 0 ? 0 : _talents.Max(x => x.Row) + 1, _selectedSpec.IsAffinity ? 12 : 0);
 
                 LoadTalentsForSpec();
             }
@@ -1005,8 +1013,7 @@ namespace SpellEditor
 
             try
             {
-                _talentsAdapter.Execute($"DELETE FROM `aa_talent_slot` WHERE ID = {_selectedTalent.SlotID};");
-                _talentsAdapter.Execute($"DELETE FROM `aa_talents` WHERE ID = {_selectedTalent.IDTalent};");
+                DeleteSlot(_selectedTalent);
                 LoadTalentsForSpec();
             }
             catch (Exception ex)
@@ -1018,7 +1025,156 @@ namespace SpellEditor
         private void SaveAllButton_Click(object sender, RoutedEventArgs e)
         {
             if (_selectedSpec != null) SaveSpec(_selectedSpec);
-            if (_selectedTalent != null) SaveTalent(_selectedTalent);
+            if (_selectedTalent != null) SaveTalent(_selectedTalent); // overrides: use Save Talent
+        }
+
+        #endregion
+
+        #region Affinities and shared helpers
+
+        private static readonly HashSet<string> ValidArrows = new HashSet<string>(
+            "0 N NN NE NNEE NNE NEE E EE SE SSEE SSE SEE S SS SW SSWW SSW SWW W WW NW NNWW NNW NWW".Split(' '));
+
+        private string Esc(string value) => _talentsAdapter.EscapeString(value ?? "");
+
+        private string SlotTable => _selectedSpec.IsAffinity ? "aa_affinity_talent_slot" : "aa_talent_slot";
+
+        private string AffinityTreeQuery() =>
+            "SELECT s.ID AS SlotID, s.IDAffinity AS IDSpec, s.IDTalent, t.Class, 0 AS Specialization, " +
+            "t.SpellRank1, t.SpellRank2, t.SpellRank3, t.SpellRank4, t.SpellRank5, t.Talent_Type, " +
+            "'affinity' AS Specialization_Type, s.`row`, s.`column`, " +
+            string.Join(", ", Enumerable.Range(1, 9).Select(i => $"s.Requiredspell{i}, s.Arrow{i}")) + ", " +
+            "s.MinumumRequiredTalents, s.MinimumRequiredLevel, s.MinimumSpecificRequired, " +
+            "s.Comment AS Slot_Comment, t.Comment AS Talent_Comment " +
+            "FROM `aa_affinity_talent_slot` s JOIN `aa_talents` t ON t.ID = s.IDTalent " +
+            $"WHERE s.IDAffinity = {_selectedSpec.Id};";
+
+        private int InsertTalentDefinition(string type, int[] spells, string comment)
+        {
+            var ranks = string.Join(", ", Enumerable.Range(0, 5).Select(i => i < spells.Length ? spells[i] : 0));
+            _talentsAdapter.Execute(
+                "INSERT INTO `aa_talents` (SpellRank1, SpellRank2, SpellRank3, SpellRank4, SpellRank5, Talent_Type, Comment, Class) " +
+                $"VALUES ({ranks}, '{Esc(type)}', '{Esc(comment)}', '{Esc(SelectedClass)}');");
+            return Convert.ToInt32(_talentsAdapter.QuerySingleValue("SELECT LAST_INSERT_ID();"));
+        }
+
+        private void InsertTalent(int row, int column)
+        {
+            var parent = _selectedSpec.IsAffinity ? _selectedSpec.Id : FindOrCreateSpecializationId();
+            var idTalent = InsertTalentDefinition("passive", new int[0], "New Talent");
+            var arrows = string.Join(", ", Enumerable.Range(1, 9).Select(i => $"Arrow{i}"));
+            var zeros = string.Join(", ", Enumerable.Repeat("'0'", 9));
+            var type = column >= 23 ? "BS" : column >= 16 ? "spec" : "class";
+            _talentsAdapter.Execute(
+                $"INSERT INTO `{SlotTable}` ({(_selectedSpec.IsAffinity ? "IDAffinity" : "IDSpec, Specialization_Type")}, " +
+                $"IDTalent, Comment, `row`, `column`, {arrows}) VALUES (" +
+                $"{parent}, {(_selectedSpec.IsAffinity ? "" : $"'{type}', ")}{idTalent}, 'New Talent', {row}, {column}, {zeros});");
+        }
+
+        /// <summary>Removes a slot. Talent definitions can be shared (copied class trees,
+        /// affinities), so they are only deleted once nothing references them.</summary>
+        private void DeleteSlot(TalentSlotRow t)
+        {
+            var overrideIds = new List<int>();
+            if (_selectedSpec.IsAffinity)
+                foreach (DataRow row in _talentsAdapter.Query($"SELECT IDTalent FROM `aa_affinity_slot_override` WHERE IDSlot = {t.SlotID};").Rows)
+                    overrideIds.Add(Convert.ToInt32(row["IDTalent"]));
+            _talentsAdapter.Execute($"DELETE FROM `{SlotTable}` WHERE ID = {t.SlotID};"); // overrides cascade
+            foreach (var id in overrideIds.Concat(new[] { t.IDTalent }))
+                DeleteTalentIfUnused(id);
+        }
+
+        private void DeleteTalentIfUnused(int id)
+        {
+            var unused = string.Join(" AND ", new[] { "aa_talent_slot", "aa_affinity_talent_slot", "aa_affinity_slot_override" }
+                .Select(table => $"NOT EXISTS (SELECT 1 FROM `{table}` WHERE IDTalent = {id})"));
+            _talentsAdapter.Execute($"DELETE FROM `aa_talents` WHERE ID = {id} AND {unused};");
+        }
+
+        /// <summary>One field per specialization: the spell ids this slot gives that spec instead.</summary>
+        private Dictionary<int, string> AddOverrideFields(TalentSlotRow t)
+        {
+            var values = new Dictionary<int, string>();
+            foreach (var spec in _specs.Where(x => !x.IsAffinity))
+            {
+                var id = spec.Id;
+                var table = _talentsAdapter.Query(
+                    "SELECT t.SpellRank1, t.SpellRank2, t.SpellRank3, t.SpellRank4, t.SpellRank5 FROM `aa_affinity_slot_override` o " +
+                    $"JOIN `aa_talents` t ON t.ID = o.IDTalent WHERE o.IDSlot = {t.SlotID} AND o.Specialization = {id};");
+                values[id] = table.Rows.Count == 0 ? "" : string.Join(",",
+                    table.Rows[0].ItemArray.Select(Convert.ToInt32).Where(x => x > 0));
+                AddField(TalentEditorPanel, $"{spec.Name} override spells (e.g. 95001,95002; empty = default)",
+                    () => values[id], v => values[id] = v);
+            }
+            return values;
+        }
+
+        private void SaveOverrides(TalentSlotRow t, Dictionary<int, string> overrides)
+        {
+            foreach (var entry in overrides)
+            {
+                var spells = entry.Value.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(x => ParseInt(x, 0)).Where(x => x > 0).Take(5).ToArray();
+                var where = $"WHERE IDSlot = {t.SlotID} AND Specialization = {entry.Key}";
+                var existing = _talentsAdapter.QuerySingleValue($"SELECT IDTalent FROM `aa_affinity_slot_override` {where};");
+                var oldId = existing == null || existing == DBNull.Value ? 0 : Convert.ToInt32(existing);
+                _talentsAdapter.Execute($"DELETE FROM `aa_affinity_slot_override` {where};");
+                if (spells.Length > 0)
+                {
+                    var newId = InsertTalentDefinition(t.TalentType, spells, t.TalentComment + " (override)");
+                    _talentsAdapter.Execute(
+                        "INSERT INTO `aa_affinity_slot_override` (IDSlot, Specialization, IDTalent) " +
+                        $"VALUES ({t.SlotID}, {entry.Key}, {newId});");
+                }
+                if (oldId > 0) DeleteTalentIfUnused(oldId);
+            }
+        }
+
+        private void RenderAffinityEditor(SpecRow a)
+        {
+            AddField(SpecEditorPanel, "Name", () => a.Name, v => a.Name = v);
+            AddField(SpecEditorPanel, "AffinitySpell (unique marker)", () => a.AffinitySpell.ToString(), v => a.AffinitySpell = ParseInt(v, a.AffinitySpell));
+            AddField(SpecEditorPanel, "Icon", () => a.Icon, v => a.Icon = v);
+            AddField(SpecEditorPanel, "Background", () => a.Background, v => a.Background = v);
+            AddField(SpecEditorPanel, "Description", () => a.Description, v => a.Description = v, multiline: true);
+            AddField(SpecEditorPanel, "MinimumLevel", () => a.MinimumLevel.ToString(), v => a.MinimumLevel = ParseInt(v, a.MinimumLevel));
+            AddField(SpecEditorPanel, "SortOrder", () => a.SortOrder.ToString(), v => a.SortOrder = ParseInt(v, a.SortOrder));
+            var save = new Button { Content = "Save Affinity", Margin = new Thickness(0, 8, 0, 4) };
+            save.Click += (s, e) => SaveAffinity(a);
+            SpecEditorPanel.Children.Add(save);
+        }
+
+        private void SaveAffinity(SpecRow a)
+        {
+            try
+            {
+                _talentsAdapter.Execute(
+                    $"UPDATE `aa_affinity` SET Name = '{Esc(a.Name)}', AffinitySpell = {a.AffinitySpell}, Icon = '{Esc(a.Icon)}', " +
+                    $"Background = '{Esc(a.Background)}', Description = '{Esc(a.Description)}', " +
+                    $"MinimumLevel = {a.MinimumLevel}, SortOrder = {a.SortOrder} WHERE ID = {a.Id};");
+                LoadSpecs();
+            }
+            catch (Exception ex)
+            {
+                ShowError("Failed to save affinity", ex);
+            }
+        }
+
+        private void AddAffinityButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrEmpty(SelectedClass) || _talentsAdapter == null) return;
+            try
+            {
+                var next = Convert.ToInt32(_talentsAdapter.QuerySingleValue("SELECT IFNULL(MAX(AffinitySpell), 92000) + 1 FROM `aa_affinity`;"));
+                _talentsAdapter.Execute(
+                    "INSERT INTO `aa_affinity` (Class, Name, AffinitySpell, Icon) VALUES " +
+                    $"('{Esc(SelectedClass)}', 'New Affinity {next}', {next}, '');");
+                LoadSpecs();
+            }
+            catch (Exception ex)
+            {
+                ShowError("Failed to create affinity", ex);
+            }
         }
 
         #endregion
@@ -1211,7 +1367,9 @@ namespace SpellEditor
     {
         public string Class;
         public int Id;
-        public string Name;
+        public string Name { get; set; }
+        public bool IsAffinity;
+        public int AffinitySpell, MinimumLevel, SortOrder;
         public int TP;
         public int MaxActiveSpells;
         public string Icon;
