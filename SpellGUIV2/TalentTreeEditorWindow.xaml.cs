@@ -162,6 +162,12 @@ namespace SpellEditor
             foreach (DataRow row in affinities.Rows)
                 _specs.Add(new SpecRow
                 {
+                    SampleSpells = new[] { "Spell1", "Spell2", "Spell3" }.Select(c => Convert.ToInt32(row[c])).ToArray(),
+                    Crop = new[] { "BackgroundContentRight", "BackgroundContentBottom", "BackgroundVisibleWidth" }
+                        .Select(c => Math.Round(Convert.ToDouble(row[c]), 4)).ToArray(),
+                    AllowedSpecs = string.Join(",", _talentsAdapter.Query(
+                        $"SELECT Specialization FROM `aa_affinity_spec` WHERE IDAffinity = {Convert.ToInt32(row["ID"])} ORDER BY Specialization;")
+                        .Rows.Cast<DataRow>().Select(r => r["Specialization"].ToString())),
                     IsAffinity = true, Id = Convert.ToInt32(row["ID"]), Name = row["Name"].ToString(),
                     AffinitySpell = Convert.ToInt32(row["AffinitySpell"]), Icon = row["Icon"].ToString(),
                     Background = row["Background"].ToString(), Description = row["Description"].ToString(),
@@ -854,6 +860,10 @@ namespace SpellEditor
 
             try
             {
+                // remember which affinities were restricted to this spec only: without rows they would open to all
+                var orphaned = _specs.Where(x => !_selectedSpec.IsAffinity && x.IsAffinity && x.AllowedSpecs == _selectedSpec.Id.ToString()).ToList();
+                if (orphaned.Count > 0)
+                    throw new Exception($"'{orphaned[0].Name}' is restricted to this specialization only. Change that first.");
                 foreach (var t in _talents.ToList())
                     DeleteSlot(t);
                 if (_selectedSpec.IsAffinity)
@@ -862,6 +872,9 @@ namespace SpellEditor
                     LoadSpecs();
                     return;
                 }
+                _talentsAdapter.Execute(
+                    "DELETE r FROM `aa_affinity_spec` r JOIN `aa_affinity` a ON a.ID = r.IDAffinity " +
+                    $"WHERE a.Class = '{Esc(SelectedClass)}' AND r.Specialization = {_selectedSpec.Id};");
                 _talentsAdapter.Execute(
                     "DELETE o FROM `aa_affinity_slot_override` o JOIN `aa_affinity_talent_slot` s ON s.ID = o.IDSlot " +
                     "JOIN `aa_affinity` a ON a.ID = s.IDAffinity " +
@@ -1139,6 +1152,30 @@ namespace SpellEditor
             AddField(SpecEditorPanel, "Description", () => a.Description, v => a.Description = v, multiline: true);
             AddField(SpecEditorPanel, "MinimumLevel", () => a.MinimumLevel.ToString(), v => a.MinimumLevel = ParseInt(v, a.MinimumLevel));
             AddField(SpecEditorPanel, "SortOrder", () => a.SortOrder.ToString(), v => a.SortOrder = ParseInt(v, a.SortOrder));
+            for (var i = 0; i < 3; i++)
+            {
+                var idx = i;
+                AddField(SpecEditorPanel, $"Sample spell {idx + 1} (0 = none)",
+                    () => a.SampleSpells[idx].ToString(), v => a.SampleSpells[idx] = ParseInt(v, a.SampleSpells[idx]));
+            }
+            var cropLabels = new[] { "BackgroundContentRight", "BackgroundContentBottom", "BackgroundVisibleWidth" };
+            for (var i = 0; i < 3; i++)
+            {
+                var idx = i;
+                // always use a decimal point, whatever the Windows regional settings are
+                AddField(SpecEditorPanel, cropLabels[idx] + " (0 to 1)",
+                    () => a.Crop[idx].ToString(CultureInfo.InvariantCulture),
+                    v =>
+                    {
+                        double d;
+                        if (double.TryParse(v.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out d)
+                            && d >= 0 && d <= 1)
+                            a.Crop[idx] = d;
+                    });
+            }
+            var specNames = string.Join(", ", _specs.Where(x => !x.IsAffinity).Select(x => $"{x.Id} = {x.Name}"));
+            AddField(SpecEditorPanel, $"Allowed spec ids, comma separated; empty = all ({specNames})",
+                () => a.AllowedSpecs, v => a.AllowedSpecs = v);
             var save = new Button { Content = "Save Affinity", Margin = new Thickness(0, 8, 0, 4) };
             save.Click += (s, e) => SaveAffinity(a);
             SpecEditorPanel.Children.Add(save);
@@ -1151,7 +1188,21 @@ namespace SpellEditor
                 _talentsAdapter.Execute(
                     $"UPDATE `aa_affinity` SET Name = '{Esc(a.Name)}', AffinitySpell = {a.AffinitySpell}, Icon = '{Esc(a.Icon)}', " +
                     $"Background = '{Esc(a.Background)}', Description = '{Esc(a.Description)}', " +
-                    $"MinimumLevel = {a.MinimumLevel}, SortOrder = {a.SortOrder} WHERE ID = {a.Id};");
+                    $"MinimumLevel = {a.MinimumLevel}, SortOrder = {a.SortOrder}, " +
+                    $"Spell1 = {a.SampleSpells[0]}, Spell2 = {a.SampleSpells[1]}, Spell3 = {a.SampleSpells[2]}, " +
+                    FormattableString.Invariant($"BackgroundContentRight = {a.Crop[0]}, BackgroundContentBottom = {a.Crop[1]}, ") +
+                    FormattableString.Invariant($"BackgroundVisibleWidth = {a.Crop[2]} ") +
+                    $"WHERE ID = {a.Id};");
+
+                // validate first: a typo must not silently open the affinity to every spec
+                var valid = _specs.Where(x => !x.IsAffinity).Select(x => x.Id).ToList();
+                var allowed = a.AllowedSpecs.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(x => ParseInt(x, 0)).Distinct().ToList();
+                if (allowed.Any(x => !valid.Contains(x)))
+                    throw new Exception("Allowed specs contains an id that is not a specialization of this class.");
+                _talentsAdapter.Execute($"DELETE FROM `aa_affinity_spec` WHERE IDAffinity = {a.Id};");
+                foreach (var spec in allowed)
+                    _talentsAdapter.Execute($"INSERT INTO `aa_affinity_spec` (IDAffinity, Specialization) VALUES ({a.Id}, {spec});");
                 LoadSpecs();
             }
             catch (Exception ex)
@@ -1369,6 +1420,10 @@ namespace SpellEditor
         public int Id;
         public string Name { get; set; }
         public bool IsAffinity;
+        public string AllowedSpecs = "";
+        public int[] SampleSpells = new int[3];
+        // right edge, bottom edge, visible width of the card background (0-1)
+        public double[] Crop = { 0.79, 0.76, 0.25 };
         public int AffinitySpell, MinimumLevel, SortOrder;
         public int TP;
         public int MaxActiveSpells;
