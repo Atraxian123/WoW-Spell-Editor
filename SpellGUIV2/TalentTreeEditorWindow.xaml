@@ -79,6 +79,8 @@
             <StackPanel Grid.Column="4" Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Name="AddSpecButton" Content="New Specialization" Margin="4,0" Click="AddSpecButton_Click"/>
                 <Button Name="AddAffinityButton" Content="New Affinity" Margin="4,0" Click="AddAffinityButton_Click"/>
+                <Button Content="Glyphs" Margin="4,0" Click="GlyphsButton_Click"/>
+                <Button Content="Talent Points" Margin="4,0" Click="PointsButton_Click"/>
                 <Button Name="AddTalentButton" Content="New Talent" Margin="4,0" Click="AddTalentButton_Click"/>
                 <Button Name="SaveAllButton" Content="Save All Changes" Margin="4,0" Click="SaveAllButton_Click" FontWeight="Bold"/>
             </StackPanel>

@@ -864,6 +864,15 @@ namespace SpellEditor
                 var orphaned = _specs.Where(x => !_selectedSpec.IsAffinity && x.IsAffinity && x.AllowedSpecs == _selectedSpec.Id.ToString()).ToList();
                 if (orphaned.Count > 0)
                     throw new Exception($"'{orphaned[0].Name}' is restricted to this specialization only. Change that first.");
+                if (!_selectedSpec.IsAffinity)
+                {
+                    var mine = "FROM `aa_glyph_spec` r JOIN `aa_glyph` g ON g.ID = r.IDGlyph " +
+                        $"WHERE g.Class = '{Esc(SelectedClass)}' AND r.Specialization = {_selectedSpec.Id}";
+                    var only = _talentsAdapter.QuerySingleValue(
+                        $"SELECT COUNT(*) {mine} AND (SELECT COUNT(*) FROM `aa_glyph_spec` x WHERE x.IDGlyph = r.IDGlyph) = 1;");
+                    if (Num(only) > 0) throw new Exception("A glyph is restricted to this specialization only. Change that first.");
+                }
+
                 foreach (var t in _talents.ToList())
                     DeleteSlot(t);
                 if (_selectedSpec.IsAffinity)
@@ -872,6 +881,9 @@ namespace SpellEditor
                     LoadSpecs();
                     return;
                 }
+                _talentsAdapter.Execute(
+                    "DELETE r FROM `aa_glyph_spec` r JOIN `aa_glyph` g ON g.ID = r.IDGlyph " +
+                    $"WHERE g.Class = '{Esc(SelectedClass)}' AND r.Specialization = {_selectedSpec.Id};");
                 _talentsAdapter.Execute(
                     "DELETE r FROM `aa_affinity_spec` r JOIN `aa_affinity` a ON a.ID = r.IDAffinity " +
                     $"WHERE a.Class = '{Esc(SelectedClass)}' AND r.Specialization = {_selectedSpec.Id};");
@@ -1225,6 +1237,141 @@ namespace SpellEditor
             catch (Exception ex)
             {
                 ShowError("Failed to create affinity", ex);
+            }
+        }
+
+        #endregion
+
+        #region Glyphs and talent points
+
+        private static int Num(object value) => value == null || value == DBNull.Value ? 0 : Convert.ToInt32(value);
+
+        /// <summary>A plain grid over one table. Edit cells, add in the last row, Delete key removes a row.</summary>
+        private void OpenGrid(string title, DataTable data, Action<DataTable> save)
+        {
+            var grid = new DataGrid { ItemsSource = data.DefaultView, CanUserAddRows = true, CanUserDeleteRows = true };
+            grid.AutoGeneratingColumn += (s, e) => { if (e.PropertyName == "ID") e.Column.IsReadOnly = true; };
+            var button = new Button { Content = "Save", Margin = new Thickness(4) };
+            DockPanel.SetDock(button, Dock.Bottom);
+            var panel = new DockPanel();
+            panel.Children.Add(button);
+            panel.Children.Add(grid);
+            var window = new Window { Title = title, Width = 760, Height = 560, Owner = this, Content = panel };
+            button.Click += (s, e) =>
+            {
+                try
+                {
+                    grid.CommitEdit(DataGridEditingUnit.Row, true);
+                    save(data);
+                    window.Close();
+                }
+                catch (Exception ex)
+                {
+                    ShowError("Failed to save", ex);
+                }
+            };
+            window.ShowDialog();
+        }
+
+        private void GlyphsButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrEmpty(SelectedClass) || _talentsAdapter == null) return;
+            try
+            {
+                var data = _talentsAdapter.Query(
+                    $"SELECT ID, Type, SpellID, MinimumLevel, Comment FROM `aa_glyph` WHERE Class = '{Esc(SelectedClass)}' ORDER BY Type, ID;");
+                data.Columns.Add("AllowedSpecs", typeof(string));
+                foreach (DataRow row in data.Rows)
+                    row["AllowedSpecs"] = string.Join(",", _talentsAdapter
+                        .Query($"SELECT Specialization FROM `aa_glyph_spec` WHERE IDGlyph = {Num(row["ID"])};")
+                        .Rows.Cast<DataRow>().Select(r => r["Specialization"].ToString()));
+                data.AcceptChanges();
+                OpenGrid($"{SelectedClass} glyphs (Type: 1 prime, 2 major, 3 minor; AllowedSpecs empty = all)", data, SaveGlyphs);
+            }
+            catch (Exception ex)
+            {
+                ShowError("Failed to load glyphs", ex);
+            }
+        }
+
+        private void SaveGlyphs(DataTable data)
+        {
+            var specs = _specs.Where(x => !x.IsAffinity).Select(x => x.Id).ToList();
+            var changed = data.Rows.Cast<DataRow>().Where(r => r.RowState != DataRowState.Unchanged).ToList();
+            Func<DataRow, List<int>> allowed = r => r["AllowedSpecs"].ToString()
+                .Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(x => ParseInt(x, 0)).Distinct().ToList();
+
+            // check everything before writing anything
+            foreach (var row in changed.Where(r => r.RowState != DataRowState.Deleted))
+            {
+                if (Num(row["Type"]) < 1 || Num(row["Type"]) > 3) throw new Exception("Type must be 1, 2 or 3.");
+                if (Num(row["SpellID"]) <= 0) throw new Exception("Every glyph needs a SpellID.");
+                if (allowed(row).Any(x => !specs.Contains(x))) throw new Exception("AllowedSpecs has an unknown specialization id.");
+                var spell = Num(row["SpellID"]);
+                var used = _talentsAdapter.QuerySingleValue(
+                    $"SELECT COUNT(*) FROM `aa_talents` WHERE Class = '{Esc(SelectedClass)}' AND {spell} IN (SpellRank1, SpellRank2, SpellRank3, SpellRank4, SpellRank5);");
+                if (Num(used) > 0) throw new Exception($"Spell {spell} is already used by a talent.");
+            }
+            // deletions first, so their spell ids can be reused
+            foreach (var row in changed.OrderBy(r => r.RowState == DataRowState.Deleted ? 0 : 1))
+            {
+                if (row.RowState == DataRowState.Deleted)
+                {
+                    _talentsAdapter.Execute($"DELETE FROM `aa_glyph` WHERE ID = {Num(row["ID", DataRowVersion.Original])};");
+                    continue;
+                }
+                var values = $"Type = {Num(row["Type"])}, SpellID = {Num(row["SpellID"])}, " +
+                    $"MinimumLevel = {Math.Max(1, Num(row["MinimumLevel"]))}, Comment = '{Esc(row["Comment"].ToString())}'";
+                var id = Num(row["ID"]);
+                if (row.RowState == DataRowState.Added)
+                {
+                    _talentsAdapter.Execute($"INSERT INTO `aa_glyph` SET Class = '{Esc(SelectedClass)}', {values};");
+                    id = Num(_talentsAdapter.QuerySingleValue("SELECT LAST_INSERT_ID();"));
+                }
+                else
+                    _talentsAdapter.Execute($"UPDATE `aa_glyph` SET {values} WHERE ID = {id};");
+                _talentsAdapter.Execute($"DELETE FROM `aa_glyph_spec` WHERE IDGlyph = {id};");
+                foreach (var spec in allowed(row))
+                    _talentsAdapter.Execute($"INSERT INTO `aa_glyph_spec` (IDGlyph, Specialization) VALUES ({id}, {spec});");
+            }
+        }
+
+        private static readonly string[] PointColumns =
+            { "Level", "ClassPoints", "SpecPoints", "Extra1", "Extra2", "Extra3", "Extra4", "Extra5" };
+
+        private void PointsButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrEmpty(SelectedClass) || _talentsAdapter == null) return;
+            try
+            {
+                var data = _talentsAdapter.Query(
+                    $"SELECT {string.Join(", ", PointColumns)} FROM `aa_talent_points` WHERE Class = '{Esc(SelectedClass)}' ORDER BY Level;");
+                data.AcceptChanges();
+                OpenGrid($"{SelectedClass} points per level (Extra1-3: prime, major, minor glyph sockets)", data, SavePoints);
+            }
+            catch (Exception ex)
+            {
+                ShowError("Failed to load talent points", ex);
+            }
+        }
+
+        private void SavePoints(DataTable data)
+        {
+            var changed = data.Rows.Cast<DataRow>().Where(r => r.RowState != DataRowState.Unchanged)
+                .OrderBy(r => r.RowState == DataRowState.Deleted ? 0 : 1).ToList();
+            foreach (var row in changed)
+            {
+                var original = row.RowState == DataRowState.Added ? 0 : Num(row["Level", DataRowVersion.Original]);
+                var where = $"WHERE Class = '{Esc(SelectedClass)}' AND Level = {original}";
+                if (row.RowState == DataRowState.Deleted)
+                {
+                    _talentsAdapter.Execute($"DELETE FROM `aa_talent_points` {where};");
+                    continue;
+                }
+                var values = string.Join(", ", PointColumns.Select(c => $"`{c}` = {Num(row[c])}"));
+                _talentsAdapter.Execute(row.RowState == DataRowState.Added
+                    ? $"INSERT INTO `aa_talent_points` SET Class = '{Esc(SelectedClass)}', {values};"
+                    : $"UPDATE `aa_talent_points` SET {values} {where};");
             }
         }
 
