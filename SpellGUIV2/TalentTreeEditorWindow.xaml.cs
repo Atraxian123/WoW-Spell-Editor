@@ -402,10 +402,10 @@ namespace SpellEditor
             {
                 var iconRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
                 var isChoice = string.Equals(talent.TalentType, "choice", StringComparison.OrdinalIgnoreCase);
-                // Choice nodes show both options side by side; anything else (rank/passive/spell)
+                // Choice nodes show all their options side by side; anything else (rank/passive/spell)
                 // only shows the icon for the first rank.
                 var iconSpellIds = isChoice
-                    ? new[] { talent.SpellRank1, talent.SpellRank2 }.Where(id => id > 0)
+                    ? new[] { talent.SpellRank1, talent.SpellRank2, talent.SpellRank3, talent.SpellRank4, talent.SpellRank5 }.Where(id => id > 0)
                     : new[] { talent.SpellRank1 }.Where(id => id > 0);
 
                 foreach (var spellId in iconSpellIds)
