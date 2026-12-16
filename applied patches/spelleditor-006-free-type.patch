@@ -1,0 +1,13 @@
+diff --git a/SpellGUIV2/TalentTreeEditorWindow.xaml.cs b/SpellGUIV2/TalentTreeEditorWindow.xaml.cs
+index 32cd703..8c44ce0 100644
+--- a/SpellGUIV2/TalentTreeEditorWindow.xaml.cs
++++ b/SpellGUIV2/TalentTreeEditorWindow.xaml.cs
+@@ -943,7 +943,7 @@ namespace SpellEditor
+             AddField(TalentEditorPanel, "SpellRank5", () => t.SpellRank5.ToString(), v => t.SpellRank5 = ParseInt(v, t.SpellRank5));
+             AddField(TalentEditorPanel, "Talent_Type (rank/choice/passive/...)", () => t.TalentType, v => t.TalentType = v);
+             if (!_selectedSpec.IsAffinity)
+-                AddField(TalentEditorPanel, "Specialization_Type (class / spec / BS)", () => t.SpecializationType, v => t.SpecializationType = v);
++                AddField(TalentEditorPanel, "Specialization_Type (class / spec / BS / free)", () => t.SpecializationType, v => t.SpecializationType = v);
+             AddField(TalentEditorPanel, "Row", () => t.Row.ToString(), v => t.Row = ParseInt(v, t.Row));
+             AddField(TalentEditorPanel, "Column", () => t.Column.ToString(), v => t.Column = ParseInt(v, t.Column));
+             for (int i = 0; i < 9; i++)
